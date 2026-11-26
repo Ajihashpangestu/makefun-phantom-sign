@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tanda tangan entry make.fun</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px; background: #101014; color: #f2f2f5; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { color: #b9b9c4; line-height: 1.5; }
+  .card { background: #1b1b22; border: 1px solid #2c2c38; border-radius: 12px; padding: 16px; margin: 16px 0; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid #26262f; font-size: 14px; }
+  .row:last-child { border-bottom: none; }
+  .k { color: #9a9aa8; } .v { text-align: right; word-break: break-all; }
+  button { width: 100%; padding: 14px; border: 0; border-radius: 10px; font-size: 16px; font-weight: 600; margin-top: 12px; }
+  #connect { background: #4e44ce; color: #fff; }
+  #sign { background: #2ea86a; color: #fff; }
+  #sign:disabled, #connect:disabled { opacity: .45; }
+  #copy { background: #33333f; color: #fff; }
+  pre { white-space: pre-wrap; word-break: break-all; background: #14141a; border: 1px solid #2c2c38; border-radius: 10px; padding: 12px; font-size: 12px; }
+  .warn { color: #ffb454; } .ok { color: #57d38d; } .err { color: #ff7a7a; }
+  #status { min-height: 22px; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Tanda tangan entry make.fun</h1>
+<p>Halaman ini cuma meminta <b>satu</b> tanda tangan pesan untuk <b>satu</b> submission. Nggak ada transfer dana, nggak ada fee, dan seed phrase / private key lu nggak pernah keluar dari Phantom.</p>
+
+<div class="card">
+  <div class="row"><span class="k">Kompetisi</span><span class="v" id="f-competition">-</span></div>
+  <div class="row"><span class="k">Repo</span><span class="v" id="f-repo">-</span></div>
+  <div class="row"><span class="k">Commit</span><span class="v" id="f-commit">-</span></div>
+  <div class="row"><span class="k">Transcripts</span><span class="v" id="f-transcripts">-</span></div>
+  <div class="row"><span class="k">Wallet</span><span class="v" id="f-wallet">-</span></div>
+</div>
+
+<p id="status"></p>
+<button id="connect">Connect Phantom</button>
+<button id="sign" disabled>Tanda tangani entry ini</button>
+
+<div id="result" hidden>
+  <p class="ok">Tanda tangan selesai. Salin teks di bawah dan kirim ke Muse sekarang juga. Tanda tangan ini cuma berlaku 10 menit dan cuma untuk entry di atas.</p>
+  <pre id="out"></pre>
+  <button id="copy">Salin hasil tanda tangan</button>
+</div>
+
+<script>
+"use strict";
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function base58Encode(bytes) {
+  let zeros = 0;
+  while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+  const digits = [0];
+  for (let i = zeros; i < bytes.length; i++) {
+    let carry = bytes[i];
+    for (let j = 0; j < digits.length; j++) {
+      carry += digits[j] << 8;
+      digits[j] = carry % 58;
+      carry = (carry / 58) | 0;
+    }
+    while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+  }
+  let out = "1".repeat(zeros);
+  for (let i = digits.length - 1; i >= 0; i--) out += B58[digits[i]];
+  return bytes.length === zeros ? out : out;
+}
+function newNonce() {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  return Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
+}
+function buildMessage(p) {
+  return [
+    "make.fun entry v1",
+    "Domain: make.fun",
+    "Competition: " + p.competition,
+    "Repo: " + p.repo,
+    "Commit: " + p.commit,
+    "Transcripts: " + p.transcripts,
+    "Wallet: " + p.wallet,
+    "Nonce: " + newNonce(),
+    "Issued At: " + new Date().toISOString(),
+  ].join("\n");
+}
+
+const q = new URLSearchParams(location.search);
+const params = {
+  competition: q.get("c") || "",
+  repo: q.get("repo") || "",
+  commit: q.get("commit") || "",
+  transcripts: q.get("th") || "",
+  wallet: q.get("wallet") || "",
+};
+for (const [id, val] of [["f-competition", params.competition], ["f-repo", params.repo], ["f-commit", params.commit], ["f-transcripts", params.transcripts], ["f-wallet", params.wallet]]) {
+  document.getElementById(id).textContent = val || "-";
+}
+const statusEl = document.getElementById("status");
+function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ""; }
+const validParams = params.competition && /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+$/.test(params.repo) && /^[0-9a-f]{40}$/.test(params.commit) && /^[0-9a-f]{64}$/.test(params.transcripts) && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(params.wallet);
+if (!validParams) setStatus("Link ini nggak lengkap atau formatnya salah. Minta link baru ke Muse.", "err");
+
+let provider = null;
+document.getElementById("connect").addEventListener("click", async () => {
+  provider = (window.phantom && window.phantom.solana) || window.solana || null;
+  if (!provider || !provider.isPhantom) {
+    setStatus("Phantom nggak terdeteksi. Buka halaman ini dari browser di dalam aplikasi Phantom, atau pakai browser dengan ekstensi Phantom.", "warn");
+    return;
+  }
+  try {
+    const res = await provider.connect();
+    const pk = res.publicKey.toString();
+    if (pk !== params.wallet) {
+      setStatus("Wallet yang terhubung bukan wallet make.fun lu (" + pk + "). Ganti akun di Phantom lalu connect lagi.", "err");
+      return;
+    }
+    setStatus("Terhubung sebagai " + pk, "ok");
+    document.getElementById("sign").disabled = !validParams;
+  } catch (e) {
+    setStatus("Connect dibatalkan atau gagal: " + (e && e.message ? e.message : e), "err");
+  }
+});
+
+document.getElementById("sign").addEventListener("click", async () => {
+  if (!provider) return;
+  const message = buildMessage(params);
+  try {
+    const encoded = new TextEncoder().encode(message);
+    const signed = await provider.signMessage(encoded, "utf8");
+    const signature = base58Encode(new Uint8Array(signed.signature));
+    const payload = JSON.stringify({ competition: params.competition, wallet: params.wallet, message, signature });
+    document.getElementById("out").textContent = payload;
+    document.getElementById("result").hidden = false;
+    document.getElementById("sign").disabled = true;
+    setStatus("Selesai. Kirim hasilnya ke Muse sekarang.", "ok");
+  } catch (e) {
+    setStatus("Tanda tangan dibatalkan atau gagal: " + (e && e.message ? e.message : e), "err");
+  }
+});
+
+document.getElementById("copy").addEventListener("click", async () => {
+  const text = document.getElementById("out").textContent;
+  try { await navigator.clipboard.writeText(text); setStatus("Tersalin. Tempel dan kirim ke Muse.", "ok"); }
+  catch (e) { setStatus("Gagal menyalin otomatis. Tekan lama teksnya lalu salin manual.", "warn"); }
+});
+</script>
+</body>
+</html>
